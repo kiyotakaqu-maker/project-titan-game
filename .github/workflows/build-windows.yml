@@ -1,0 +1,40 @@
+name: Build PROJECT TITAN for Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: source
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: x86_64-pc-windows-msvc
+      - name: Compile tests
+        working-directory: source
+        run: cargo test --target x86_64-pc-windows-msvc
+      - name: Build release executable
+        working-directory: source
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Package one EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "source/target/x86_64-pc-windows-msvc/release/project_titan.exe" "dist/PROJECT_TITAN.exe"
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: PROJECT_TITAN-Windows-x64
+          path: dist/PROJECT_TITAN.exe
+          if-no-files-found: error
+          retention-days: 14
