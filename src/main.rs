@@ -1,3 +1,34 @@
+use bevy::prelude::*;
+
+#[derive(Component)]
+struct Hero { facing: Vec3 }
+#[derive(Component)]
+struct EnemyMinion;
+#[derive(Component)]
+struct Bolt { velocity: Vec3, ttl: Timer }
+#[derive(Resource, Default)]
+struct Economy { gold: u32, experience: u32 }
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "PROJECT TITAN | WASD move • SPACE/Q attack • E dash • R burst".into(),
+                resolution: (1280.0, 720.0).into(),
+                ..default()
+            }),
+            ..default()
+        }))
+        .init_resource::<Economy>()
+        .add_systems(Startup, setup_arena)
+        .add_systems(Update, (move_hero, cast_abilities, move_bolts, move_minions, resolve_hits).chain())
+        .run();
+}
+
+fn mat(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
+    materials.add(StandardMaterial { base_color: color, perceptual_roughness: 0.82, ..default() })
+}
+
 fn setup_arena(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
     commands.spawn((
         Camera3d::default(),
@@ -83,3 +114,99 @@ fn setup_arena(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mat
     }
 }
 
+fn move_hero(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut q: Query<(&mut Transform, &mut Hero)>) {
+    let Ok((mut t, mut h)) = q.get_single_mut() else { return; };
+    let mut d = Vec3::ZERO;
+    if keys.pressed(KeyCode::KeyW) { d.z -= 1.0; }
+    if keys.pressed(KeyCode::KeyS) { d.z += 1.0; }
+    if keys.pressed(KeyCode::KeyA) { d.x -= 1.0; }
+    if keys.pressed(KeyCode::KeyD) { d.x += 1.0; }
+    if d.length_squared() > 0.0 {
+        d = d.normalize();
+        h.facing = d;
+        t.translation += d * 9.0 * time.delta_secs();
+        t.translation.x = t.translation.x.clamp(-33.0, 33.0);
+        t.translation.z = t.translation.z.clamp(-33.0, 33.0);
+    }
+}
+
+fn cast_abilities(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut q: Query<(&mut Transform, &Hero)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok((mut t, h)) = q.get_single_mut() else { return; };
+    if keys.just_pressed(KeyCode::KeyE) { t.translation += h.facing * 6.0; }
+    let attack = keys.just_pressed(KeyCode::Space);
+    let skill = keys.just_pressed(KeyCode::KeyQ);
+    if attack || skill {
+        let color = if skill { Color::srgb(0.25, 0.9, 1.0) } else { Color::srgb(1.0, 0.78, 0.25) };
+        let projectile_mat = mat(&mut materials, color);
+        commands.spawn((
+            Mesh3d(meshes.add(Sphere::new(if skill { 0.55 } else { 0.32 }))),
+            MeshMaterial3d(projectile_mat),
+            Transform::from_translation(t.translation + h.facing * 1.4 + Vec3::Y * 0.25),
+            Bolt {
+                velocity: h.facing * if skill { 22.0 } else { 16.0 },
+                ttl: Timer::from_seconds(1.8, TimerMode::Once),
+            },
+        ));
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        let burst = mat(&mut materials, Color::srgb(0.95, 0.2, 0.9));
+        for i in 0..12 {
+            let a = std::f32::consts::TAU * i as f32 / 12.0;
+            let d = Vec3::new(a.cos(), 0.0, a.sin());
+            commands.spawn((
+                Mesh3d(meshes.add(Sphere::new(0.42))),
+                MeshMaterial3d(burst.clone()),
+                Transform::from_translation(t.translation + Vec3::Y * 0.2),
+                Bolt { velocity: d * 17.0, ttl: Timer::from_seconds(1.4, TimerMode::Once) },
+            ));
+        }
+    }
+}
+
+fn move_bolts(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut Transform, &mut Bolt)>) {
+    for (e, mut t, mut b) in &mut q {
+        t.translation += b.velocity * time.delta_secs();
+        b.ttl.tick(time.delta());
+        if b.ttl.finished() {
+            commands.entity(e).despawn();
+        }
+    }
+}
+
+fn move_minions(
+    time: Res<Time>,
+    heroes: Query<&Transform, With<Hero>>,
+    mut minions: Query<&mut Transform, With<EnemyMinion>>,
+) {
+    let Ok(hero) = heroes.get_single() else { return; };
+    for mut m in &mut minions {
+        let d = (hero.translation - m.translation).normalize_or_zero();
+        m.translation += d * 1.8 * time.delta_secs();
+    }
+}
+
+fn resolve_hits(
+    mut commands: Commands,
+    mut economy: ResMut<Economy>,
+    bolts: Query<(Entity, &Transform), With<Bolt>>,
+    minions: Query<(Entity, &Transform), With<EnemyMinion>>,
+) {
+    for (be, bt) in &bolts {
+        for (me, mt) in &minions {
+            if bt.translation.distance(mt.translation) < 1.2 {
+                commands.entity(be).despawn();
+                commands.entity(me).despawn();
+                economy.gold += 25;
+                economy.experience += 35;
+                info!("Minion defeated! Gold: {}, XP: {}", economy.gold, economy.experience);
+                break;
+            }
+        }
+    }
+}
